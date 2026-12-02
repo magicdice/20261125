@@ -83,7 +83,7 @@
 </div>
 <button class="ui" id="helpBtn">💡 HELP 提示角色</button>
 <div class="ui" id="near"></div>
-<div class="ui" id="tipline">走進季節島的圓圈開始答題　靠近「?」角色取得提示　拖曳旋轉・雙指捏合 / 滾輪縮放・Q E 旋轉島嶼</div>
+<div class="ui" id="tipline">點擊地面移動　走進季節島的圓圈開始答題　拖曳旋轉・雙指捏合 / 滾輪縮放</div>
 <div class="mask ui" id="mQuiz"><div class="card" id="quizCard"></div></div>
 <div class="mask ui" id="mHelp"><div class="card" id="helpCard"></div></div>
 <div class="mask ui on" id="mIntro">
@@ -97,7 +97,7 @@
       💡 按右上角 <b>HELP</b> 或 <b>H 鍵</b>查看提示並請角色帶路。<br>
       🏆 六題都答對即可完成，計分以<b>第一次作答</b>為準。
     </div>
-    <div class="keys">方向鍵 / WASD 移動　點地面前往　拖曳旋轉<br>雙指捏合 / 滾輪 / + − 縮放　Q / E 旋轉　R 重設鏡頭　圓圈內按 Space 出題　選項可按 1～4</div>
+    <div class="keys">方向鍵 / WASD 移動　點擊 / 輕觸地面前往　拖曳旋轉<br>雙指捏合 / 滾輪 / + − 縮放　Q / E 旋轉　R 重設鏡頭　圓圈內按 Space 出題　選項可按 1～4</div>
     <button class="btn" id="startBtn">開始漫遊</button>
   </div>
 </div>
@@ -1084,17 +1084,20 @@ new p5(p => {
   const FONT = "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif";
   const clickTargets = [];
   const touchPoints = new Map();
+  const touchStarts = new Map();
   let downX = 0, downY = 0, dragging = false, skipPointer = false;
-  let pinchDistance = null, pinchDetected = false;
+  let pinchDistance = null, pinchDetected = false, suppressTouchRelease = false;
   p.setup = () => {
     const canvas = p.createCanvas(p.windowWidth, p.windowHeight);
     canvas.parent('hud'); p.textFont(FONT);
     canvas.elt.addEventListener('pointerdown', event => {
       if (event.pointerType !== 'touch' || UI.open()) return;
-      if (touchPoints.size === 0) { pinchDetected = false; pinchDistance = null; }
+      if (touchPoints.size === 0) { pinchDetected = false; pinchDistance = null; suppressTouchRelease = false; }
       touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      touchStarts.set(event.pointerId, { x: event.clientX, y: event.clientY, moved: false });
       if (touchPoints.size >= 2) {
         pinchDetected = true; dragging = false; moveTo = null;
+        for (const start of touchStarts.values()) start.moved = true;
         const [a, b] = [...touchPoints.values()];
         pinchDistance = Math.hypot(a.x - b.x, a.y - b.y);
       }
@@ -1102,6 +1105,8 @@ new p5(p => {
     canvas.elt.addEventListener('pointermove', event => {
       if (!touchPoints.has(event.pointerId)) return;
       touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const start = touchStarts.get(event.pointerId);
+      if (start && Math.hypot(start.x - event.clientX, start.y - event.clientY) > 6) start.moved = true;
       if (touchPoints.size < 2 || UI.open()) return;
       const [a, b] = [...touchPoints.values()];
       const distance = Math.hypot(a.x - b.x, a.y - b.y);
@@ -1111,6 +1116,16 @@ new p5(p => {
     }, { passive: false });
     const releaseTouch = event => {
       if (!touchPoints.delete(event.pointerId)) return;
+      const start = touchStarts.get(event.pointerId);
+      touchStarts.delete(event.pointerId);
+      if (start && !start.moved && !pinchDetected && !UI.open()) {
+        const bounds = canvas.elt.getBoundingClientRect();
+        moveFromScreen(
+          (event.clientX - bounds.left) * p.width / bounds.width,
+          (event.clientY - bounds.top) * p.height / bounds.height
+        );
+        suppressTouchRelease = true;
+      }
       if (touchPoints.size < 2) pinchDistance = null;
     };
     canvas.elt.addEventListener('pointerup', releaseTouch);
@@ -1122,9 +1137,21 @@ new p5(p => {
     return { x: (point.x + 1) * .5 * p.width, y: (1 - point.y) * .5 * p.height };
   };
   const onUI = event => UI.open() || (event?.target?.closest && event.target.closest('.ui'));
+  const moveFromScreen = (x, y) => {
+    if (UI.open()) return;
+    const hit = clickTargets.find(item => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h);
+    if (hit) {
+      moveTo = hit.spot ? { x: hit.spot.x, z: hit.spot.z } : { x: hit.helper.x + 1.25, z: hit.helper.z + .55 };
+      return;
+    }
+    raycaster.setFromCamera(new THREE.Vector2(x / p.width * 2 - 1, -(y / p.height) * 2 + 1), camera);
+    const point = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(ground, point) && walkable(point.x, point.z)) moveTo = { x: point.x, z: point.z };
+  };
 
   p.mousePressed = event => {
     if (touchPoints.size === 0) pinchDetected = false;
+    suppressTouchRelease = false;
     skipPointer = onUI(event);
     downX = p.mouseX; downY = p.mouseY; dragging = false;
     if (!skipPointer) return false;
@@ -1139,17 +1166,11 @@ new p5(p => {
     return false;
   };
   p.mouseReleased = () => {
+    if (suppressTouchRelease) { suppressTouchRelease = false; return false; }
     if (pinchDetected) { dragging = false; return false; }
     if (skipPointer) { skipPointer = false; return; }
     if (dragging) { dragging = false; return false; }
-    const hit = clickTargets.find(item => p.mouseX >= item.x && p.mouseX <= item.x + item.w && p.mouseY >= item.y && p.mouseY <= item.y + item.h);
-    if (hit) {
-      moveTo = hit.spot ? { x: hit.spot.x, z: hit.spot.z } : { x: hit.helper.x + 1.25, z: hit.helper.z + .55 };
-      return false;
-    }
-    raycaster.setFromCamera(new THREE.Vector2(p.mouseX / p.width * 2 - 1, -(p.mouseY / p.height) * 2 + 1), camera);
-    const point = new THREE.Vector3();
-    if (raycaster.ray.intersectPlane(ground, point) && walkable(point.x, point.z)) moveTo = { x: point.x, z: point.z };
+    moveFromScreen(p.mouseX, p.mouseY);
     return false;
   };
   p.mouseWheel = event => {
