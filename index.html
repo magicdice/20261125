@@ -83,7 +83,7 @@
 </div>
 <button class="ui" id="helpBtn">💡 HELP 提示角色</button>
 <div class="ui" id="near"></div>
-<div class="ui" id="tipline">走進季節島的圓圈開始答題　靠近「?」角色取得提示　拖曳旋轉・滾輪縮放・Q E 旋轉島嶼</div>
+<div class="ui" id="tipline">走進季節島的圓圈開始答題　靠近「?」角色取得提示　拖曳旋轉・雙指捏合 / 滾輪縮放・Q E 旋轉島嶼</div>
 <div class="mask ui" id="mQuiz"><div class="card" id="quizCard"></div></div>
 <div class="mask ui" id="mHelp"><div class="card" id="helpCard"></div></div>
 <div class="mask ui on" id="mIntro">
@@ -97,7 +97,7 @@
       💡 按右上角 <b>HELP</b> 或 <b>H 鍵</b>查看提示並請角色帶路。<br>
       🏆 六題都答對即可完成，計分以<b>第一次作答</b>為準。
     </div>
-    <div class="keys">方向鍵 / WASD 移動　點地面前往　左鍵拖曳旋轉<br>滾輪或 + − 縮放　Q / E 旋轉　R 重設鏡頭　圓圈內按 Space 出題　選項可按 1～4</div>
+    <div class="keys">方向鍵 / WASD 移動　點地面前往　拖曳旋轉<br>雙指捏合 / 滾輪 / + − 縮放　Q / E 旋轉　R 重設鏡頭　圓圈內按 Space 出題　選項可按 1～4</div>
     <button class="btn" id="startBtn">開始漫遊</button>
   </div>
 </div>
@@ -1083,8 +1083,39 @@ addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); fi
 new p5(p => {
   const FONT = "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif";
   const clickTargets = [];
+  const touchPoints = new Map();
   let downX = 0, downY = 0, dragging = false, skipPointer = false;
-  p.setup = () => { p.createCanvas(p.windowWidth, p.windowHeight).parent('hud'); p.textFont(FONT); };
+  let pinchDistance = null, pinchDetected = false;
+  p.setup = () => {
+    const canvas = p.createCanvas(p.windowWidth, p.windowHeight);
+    canvas.parent('hud'); p.textFont(FONT);
+    canvas.elt.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'touch' || UI.open()) return;
+      if (touchPoints.size === 0) { pinchDetected = false; pinchDistance = null; }
+      touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchPoints.size >= 2) {
+        pinchDetected = true; dragging = false; moveTo = null;
+        const [a, b] = [...touchPoints.values()];
+        pinchDistance = Math.hypot(a.x - b.x, a.y - b.y);
+      }
+    }, { passive: true });
+    canvas.elt.addEventListener('pointermove', event => {
+      if (!touchPoints.has(event.pointerId)) return;
+      touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchPoints.size < 2 || UI.open()) return;
+      const [a, b] = [...touchPoints.values()];
+      const distance = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDistance !== null) zoomTarget = p.constrain(zoomTarget - (distance - pinchDistance) * .06, 18, 68);
+      pinchDistance = distance; dragging = false; moveTo = null;
+      event.preventDefault();
+    }, { passive: false });
+    const releaseTouch = event => {
+      if (!touchPoints.delete(event.pointerId)) return;
+      if (touchPoints.size < 2) pinchDistance = null;
+    };
+    canvas.elt.addEventListener('pointerup', releaseTouch);
+    canvas.elt.addEventListener('pointercancel', releaseTouch);
+  };
   p.windowResized = () => p.resizeCanvas(p.windowWidth, p.windowHeight);
   const toScreen = (x, y, z) => {
     const point = new THREE.Vector3(x, y, z).project(camera);
@@ -1093,11 +1124,13 @@ new p5(p => {
   const onUI = event => UI.open() || (event?.target?.closest && event.target.closest('.ui'));
 
   p.mousePressed = event => {
+    if (touchPoints.size === 0) pinchDetected = false;
     skipPointer = onUI(event);
     downX = p.mouseX; downY = p.mouseY; dragging = false;
     if (!skipPointer) return false;
   };
   p.mouseDragged = () => {
+    if (pinchDetected || touchPoints.size >= 2) { dragging = false; return false; }
     if (skipPointer) return;
     if (Math.hypot(p.mouseX - downX, p.mouseY - downY) > 5) dragging = true;
     if (!dragging) return false;
@@ -1106,6 +1139,7 @@ new p5(p => {
     return false;
   };
   p.mouseReleased = () => {
+    if (pinchDetected) { dragging = false; return false; }
     if (skipPointer) { skipPointer = false; return; }
     if (dragging) { dragging = false; return false; }
     const hit = clickTargets.find(item => p.mouseX >= item.x && p.mouseX <= item.x + item.w && p.mouseY >= item.y && p.mouseY <= item.y + item.h);
